@@ -10,8 +10,8 @@ const (
 	// WiFi adapter name as shown in Device Manager
 	adapterName = "Intel(R) Wi-Fi 6 AX201 160MHz"
 
-	// Polling interval when everything is fine
-	checkInterval = 10 * time.Second
+	// Safety poll interval (backup — primary detection is event-driven)
+	safetyPollInterval = 30 * time.Second
 
 	// Delays during fix cycle
 	disableWait = 2 * time.Second

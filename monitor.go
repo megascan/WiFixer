@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/eventlog"
 )
 
@@ -64,7 +66,21 @@ func attemptFix(instanceID string, log logger) bool {
 	return false
 }
 
+// interfaceChangeCallback is called by Windows when any network interface changes state.
+// Must match PIPINTERFACE_CHANGE_CALLBACK signature. Dispatches to a channel.
+var ifaceChangeCh chan struct{}
+
+func interfaceChangeCallback(callerContext uintptr, row *windows.MibIpInterfaceRow, notificationType uint32) uintptr {
+	// Non-blocking send — if channel is full, the safety poll will catch it
+	select {
+	case ifaceChangeCh <- struct{}{}:
+	default:
+	}
+	return 0
+}
+
 // runMonitorLoop is the main monitoring loop. It runs until ctx is cancelled.
+// Uses Windows NotifyIpInterfaceChange for instant detection + safety poll as backup.
 func runMonitorLoop(ctx context.Context, log logger) {
 	log.Info(1, "WiFixer monitor started")
 
@@ -76,7 +92,31 @@ func runMonitorLoop(ctx context.Context, log logger) {
 		log.Info(1, fmt.Sprintf("Found adapter instance ID: %s", instanceID))
 	}
 
-	ticker := time.NewTicker(checkInterval)
+	// Set up event-driven interface change notifications
+	ifaceChangeCh = make(chan struct{}, 1)
+	cb := windows.NewCallback(interfaceChangeCallback)
+	var notifyHandle windows.Handle
+
+	err = windows.NotifyIpInterfaceChange(
+		windows.AF_UNSPEC,
+		cb,
+		unsafe.Pointer(nil),
+		false,
+		&notifyHandle,
+	)
+	if err != nil {
+		log.Warning(1, fmt.Sprintf("NotifyIpInterfaceChange failed, falling back to polling only: %v", err))
+	} else {
+		log.Info(1, "Registered for network interface change events")
+		defer func() {
+			if err := windows.CancelMibChangeNotify2(notifyHandle); err != nil {
+				log.Warning(1, fmt.Sprintf("CancelMibChangeNotify2 failed: %v", err))
+			}
+		}()
+	}
+
+	// Safety poll as backup — 30s
+	ticker := time.NewTicker(safetyPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -84,54 +124,58 @@ func runMonitorLoop(ctx context.Context, log logger) {
 		case <-ctx.Done():
 			log.Info(1, "WiFixer monitor stopping")
 			return
+
+		case <-ifaceChangeCh:
+			// Interface changed — wait a moment for things to settle, then check
+			time.Sleep(2 * time.Second)
+			handleCheck(&instanceID, log)
+
 		case <-ticker.C:
-			// Step 1: Is there internet?
-			if checkInternet() {
-				continue // All good
+			handleCheck(&instanceID, log)
+		}
+	}
+}
+
+// handleCheck runs the internet + adapter health check and fix logic.
+func handleCheck(instanceID *string, log logger) {
+	// Step 1: Is there internet?
+	if checkInternet() {
+		return // All good
+	}
+
+	// Step 2: No internet — check adapter health
+	if *instanceID == "" {
+		id, err := findAdapterInstanceID()
+		if err != nil {
+			log.Warning(1, fmt.Sprintf("Adapter not found: %v — will retry", err))
+			return
+		}
+		*instanceID = id
+	}
+
+	status, raw, err := getAdapterStatus()
+	if err != nil {
+		log.Warning(1, fmt.Sprintf("Could not query adapter status: %v", err))
+	}
+
+	switch status {
+	case AdapterOK, AdapterDisconnected:
+		// Adapter is fine, just no internet — not our problem
+		return
+	case AdapterBroken, AdapterUnknown:
+		log.Warning(1, fmt.Sprintf("Adapter broken (status: %s, raw: %d) — attempting fix", status, raw))
+
+		if attemptFix(*instanceID, log) {
+			log.Info(1, "Adapter fixed successfully!")
+			notifyUser("WiFixer", "Wi-Fixed!", log)
+			if newID, err := findAdapterInstanceID(); err == nil {
+				*instanceID = newID
 			}
-
-			// Step 2: No internet — check adapter health
-			// Re-resolve instance ID if we don't have it
-			if instanceID == "" {
-				instanceID, err = findAdapterInstanceID()
-				if err != nil {
-					log.Warning(1, fmt.Sprintf("Adapter not found: %v — will retry next cycle", err))
-					continue
-				}
-			}
-
-			status, raw, err := getAdapterStatus()
-			if err != nil {
-				log.Warning(1, fmt.Sprintf("Could not query adapter status: %v", err))
-			}
-
-			switch status {
-			case AdapterOK, AdapterDisconnected:
-				// Adapter is fine, just no internet — not our problem
-				continue
-			case AdapterBroken, AdapterUnknown:
-				log.Warning(1, fmt.Sprintf("Adapter broken (status: %s, raw: %d) — attempting fix", status, raw))
-
-				if attemptFix(instanceID, log) {
-					log.Info(1, "Adapter fixed successfully!")
-					notifyUser("WiFixer", "Wi-Fixed!", log)
-					// Instance ID may have changed after disable/enable cycle
-					if newID, err := findAdapterInstanceID(); err == nil {
-						instanceID = newID
-					}
-				} else {
-					log.Error(1, fmt.Sprintf("Failed to fix adapter after %d attempts, backing off %v", maxFixAttempts, backoffDuration))
-					// Back off before trying again
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(backoffDuration):
-					}
-					// Re-resolve instance ID after backoff
-					if newID, err := findAdapterInstanceID(); err == nil {
-						instanceID = newID
-					}
-				}
+		} else {
+			log.Error(1, fmt.Sprintf("Failed to fix after %d attempts, backing off %v", maxFixAttempts, backoffDuration))
+			time.Sleep(backoffDuration)
+			if newID, err := findAdapterInstanceID(); err == nil {
+				*instanceID = newID
 			}
 		}
 	}
