@@ -30,7 +30,8 @@ func checkInternet() bool {
 }
 
 // attemptFix tries to fix the adapter by cycling disable/enable.
-// Returns true if internet comes back.
+// Strategy: disable/enable, then check if the adapter error cleared (yellow icon gone).
+// If still broken → immediately retry. If healthy → wait for network reconnection.
 func attemptFix(instanceID string, log logger) bool {
 	for attempt := 1; attempt <= maxFixAttempts; attempt++ {
 		log.Warning(1, fmt.Sprintf("Fix attempt %d/%d: disabling adapter", attempt, maxFixAttempts))
@@ -53,16 +54,44 @@ func attemptFix(instanceID string, log logger) bool {
 
 		time.Sleep(enableWait)
 
-		if checkInternet() {
+		// Check if the adapter error cleared (yellow icon gone in Device Manager)
+		status, raw, _ := getAdapterStatus()
+		if status == AdapterBroken {
+			// Still broken — immediately try another cycle, don't waste time
+			log.Warning(1, fmt.Sprintf("Attempt %d: adapter still broken (raw: %d), retrying immediately", attempt, raw))
+			continue
+		}
+
+		// Adapter looks healthy — wait for it to reconnect to network and get internet
+		log.Info(1, fmt.Sprintf("Attempt %d: adapter healthy, waiting for network reconnection...", attempt))
+		if waitForInternet(log) {
 			log.Info(1, fmt.Sprintf("Fix succeeded on attempt %d", attempt))
 			return true
 		}
 
-		// Check adapter status — maybe it needs more cycles
-		status, raw, _ := getAdapterStatus()
-		log.Warning(1, fmt.Sprintf("Attempt %d: internet still down, adapter status: %s (raw: %d)", attempt, status, raw))
+		// Internet didn't come back — adapter might have broken again
+		log.Warning(1, fmt.Sprintf("Attempt %d: adapter healthy but internet didn't come back", attempt))
 	}
 
+	return false
+}
+
+// waitForInternet polls for internet connectivity, giving the adapter time to
+// reconnect to a WiFi network after being re-enabled.
+func waitForInternet(log logger) bool {
+	deadline := time.Now().Add(networkReconnectTimeout)
+	for time.Now().Before(deadline) {
+		if checkInternet() {
+			return true
+		}
+		// Also bail early if adapter broke again
+		status, _, _ := getAdapterStatus()
+		if status == AdapterBroken {
+			log.Warning(1, "Adapter broke again while waiting for reconnection")
+			return false
+		}
+		time.Sleep(networkReconnectPoll)
+	}
 	return false
 }
 

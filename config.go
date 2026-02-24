@@ -15,7 +15,11 @@ const (
 
 	// Delays during fix cycle
 	disableWait = 2 * time.Second
-	enableWait  = 5 * time.Second
+	enableWait  = 3 * time.Second
+
+	// How long to wait for network reconnection after adapter looks healthy
+	networkReconnectTimeout = 20 * time.Second
+	networkReconnectPoll    = 2 * time.Second
 
 	// How many disable/enable cycles before backing off
 	maxFixAttempts = 15
