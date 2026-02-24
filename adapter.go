@@ -36,9 +36,10 @@ type wmiAdapterID struct {
 	PNPDeviceID string
 }
 
-// wmiAdapterStatus is a minimal struct for the status query.
+// wmiAdapterStatus — ConfigManagerErrorCode 43 means "Windows stopped this device".
 type wmiAdapterStatus struct {
-	NetConnectionStatus uint16
+	NetConnectionStatus    uint16
+	ConfigManagerErrorCode uint32
 }
 
 // findAdapterInstanceID queries WMI for the WiFi adapter and returns its PNP Device ID
@@ -70,18 +71,16 @@ func findAdapterInstanceID() (string, error) {
 //
 // NetConnectionStatus values:
 //
-//	0 = Disconnected
-//	1 = Connecting
-//	2 = Connected
-//	3 = Disconnecting
-//	4 = Hardware Not Present
-//	5 = Hardware Disabled
-//	6 = Hardware Malfunction
-//	7 = Media Disconnected
-//	8-12 = various auth states
+//	0 = Disconnected, 2 = Connected, 4 = Hardware Not Present,
+//	5 = Hardware Disabled, 6 = Hardware Malfunction, 7 = Media Disconnected
+//
+// ConfigManagerErrorCode:
+//
+//	0 = working properly, 22 = disabled, 43 = stopped (reported problems)
+//	Any non-zero value indicates a problem.
 func getAdapterStatus() (AdapterStatus, uint16, error) {
 	query := fmt.Sprintf(
-		`SELECT NetConnectionStatus FROM Win32_NetworkAdapter WHERE Name = '%s'`,
+		`SELECT NetConnectionStatus, ConfigManagerErrorCode FROM Win32_NetworkAdapter WHERE Name = '%s'`,
 		strings.ReplaceAll(adapterName, "'", "\\'"),
 	)
 
@@ -91,11 +90,19 @@ func getAdapterStatus() (AdapterStatus, uint16, error) {
 	}
 
 	if len(results) == 0 {
-		// Adapter not found at all — it has disappeared
 		return AdapterBroken, 0, nil
 	}
 
+	cmErr := results[0].ConfigManagerErrorCode
 	status := results[0].NetConnectionStatus
+
+	// ConfigManagerErrorCode != 0 means the device has a problem — always broken
+	// This catches error 43 ("Windows has stopped this device") which shows as
+	// NetConnectionStatus=0 but is actually a hardware failure.
+	if cmErr != 0 {
+		return AdapterBroken, status, nil
+	}
+
 	switch status {
 	case 2: // Connected
 		return AdapterOK, status, nil
@@ -111,8 +118,9 @@ func getAdapterStatus() (AdapterStatus, uint16, error) {
 }
 
 // disableAdapter disables the network adapter via pnputil.
+// Called directly (not through cmd.exe) to avoid & being interpreted as command separator.
 func disableAdapter(instanceID string) error {
-	cmd := exec.Command("cmd.exe", "/c", "pnputil", "/disable-device", instanceID)
+	cmd := exec.Command("pnputil.exe", "/disable-device", instanceID)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pnputil disable failed: %w\nOutput: %s", err, string(output))
@@ -122,7 +130,7 @@ func disableAdapter(instanceID string) error {
 
 // enableAdapter enables the network adapter via pnputil.
 func enableAdapter(instanceID string) error {
-	cmd := exec.Command("cmd.exe", "/c", "pnputil", "/enable-device", instanceID)
+	cmd := exec.Command("pnputil.exe", "/enable-device", instanceID)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pnputil enable failed: %w\nOutput: %s", err, string(output))
