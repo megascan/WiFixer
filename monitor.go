@@ -144,14 +144,24 @@ func handleCheck(instanceID *string, log logger) {
 	}
 
 	// Step 2: No internet — check adapter health
-	if *instanceID == "" {
-		id, err := findAdapterInstanceID()
-		if err != nil {
-			log.Warning(1, fmt.Sprintf("Adapter not found: %v — will retry", err))
+	// Re-resolve instance ID every time since adapter may have vanished
+	id, findErr := findAdapterInstanceID()
+	if findErr != nil {
+		// Adapter completely gone from WMI — definitely broken
+		log.Warning(1, fmt.Sprintf("Adapter vanished from system: %v", findErr))
+		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+
+		// We still need an instance ID for pnputil. Use the last known one,
+		// or try the hardcoded PNP ID as fallback.
+		if *instanceID == "" {
+			log.Error(1, "No known instance ID to attempt fix")
 			return
 		}
-		*instanceID = id
+		log.Warning(1, fmt.Sprintf("Using last known instance ID: %s", *instanceID))
+		doFix(instanceID, log)
+		return
 	}
+	*instanceID = id
 
 	status, raw, err := getAdapterStatus()
 	if err != nil {
@@ -159,24 +169,42 @@ func handleCheck(instanceID *string, log logger) {
 	}
 
 	switch status {
-	case AdapterOK, AdapterDisconnected:
-		// Adapter is fine, just no internet — not our problem
+	case AdapterOK:
+		// Adapter connected — just a momentary internet blip, not our problem
 		return
+	case AdapterDisconnected:
+		// Adapter present but disconnected — could be transient.
+		// Wait a bit and recheck before declaring it broken.
+		log.Info(1, fmt.Sprintf("No internet, adapter disconnected (raw: %d) — rechecking in 5s", raw))
+		time.Sleep(5 * time.Second)
+		if checkInternet() {
+			return // Recovered on its own
+		}
+		// Still no internet after wait — try fixing
+		log.Warning(1, "Still no internet after recheck — attempting fix")
+		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+		doFix(instanceID, log)
 	case AdapterBroken, AdapterUnknown:
-		log.Warning(1, fmt.Sprintf("Adapter broken (status: %s, raw: %d) — attempting fix", status, raw))
+		log.Warning(1, fmt.Sprintf("Adapter broken (status: %s, raw: %d)", status, raw))
+		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+		doFix(instanceID, log)
+	}
+}
 
-		if attemptFix(*instanceID, log) {
-			log.Info(1, "Adapter fixed successfully!")
-			notifyUser("WiFixer", "Wi-Fixed!", log)
-			if newID, err := findAdapterInstanceID(); err == nil {
-				*instanceID = newID
-			}
-		} else {
-			log.Error(1, fmt.Sprintf("Failed to fix after %d attempts, backing off %v", maxFixAttempts, backoffDuration))
-			time.Sleep(backoffDuration)
-			if newID, err := findAdapterInstanceID(); err == nil {
-				*instanceID = newID
-			}
+// doFix runs the disable/enable fix cycle and sends the result notification.
+func doFix(instanceID *string, log logger) {
+	if attemptFix(*instanceID, log) {
+		log.Info(1, "Adapter fixed successfully!")
+		notifyUser("WiFixer", "Wi-Fixed! \u2714", log)
+		if newID, err := findAdapterInstanceID(); err == nil {
+			*instanceID = newID
+		}
+	} else {
+		log.Error(1, fmt.Sprintf("Failed to fix after %d attempts, backing off %v", maxFixAttempts, backoffDuration))
+		notifyUser("WiFixer", fmt.Sprintf("Fix failed after %d attempts. Retrying in %v...", maxFixAttempts, backoffDuration), log)
+		time.Sleep(backoffDuration)
+		if newID, err := findAdapterInstanceID(); err == nil {
+			*instanceID = newID
 		}
 	}
 }
