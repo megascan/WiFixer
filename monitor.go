@@ -114,6 +114,7 @@ func runMonitorLoop(ctx context.Context, log logger) {
 
 				if attemptFix(instanceID, log) {
 					log.Info(1, "Adapter fixed successfully!")
+					notifyUser("WiFixer", "Wi-Fixed!", log)
 					// Instance ID may have changed after disable/enable cycle
 					if newID, err := findAdapterInstanceID(); err == nil {
 						instanceID = newID

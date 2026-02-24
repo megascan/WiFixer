@@ -46,6 +46,22 @@ func main() {
 	case "run":
 		runInteractive()
 		return
+	case "notify":
+		// Internal command: show a toast notification and exit.
+		// Used by the service to display toasts in the user's session.
+		title := "WiFixer"
+		message := "Wi-Fixed!"
+		if len(os.Args) >= 3 {
+			title = os.Args[2]
+		}
+		if len(os.Args) >= 4 {
+			message = os.Args[3]
+		}
+		if err := showToast(title, message); err != nil {
+			fmt.Fprintf(os.Stderr, "Toast failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	default:
 		printUsage()
 		os.Exit(1)
