@@ -18,10 +18,10 @@ const (
 	enableWait  = 5 * time.Second
 
 	// How many disable/enable cycles before backing off
-	maxFixAttempts = 5
+	maxFixAttempts = 15
 
-	// How long to wait after exhausting fix attempts
-	backoffDuration = 60 * time.Second
+	// How long to wait after exhausting fix attempts before trying again
+	backoffDuration = 15 * time.Second
 
 	// Internet check timeout
 	httpTimeout = 3 * time.Second
