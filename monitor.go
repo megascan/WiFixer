@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"time"
 	"unsafe"
 
@@ -199,7 +200,23 @@ func handleCheck(instanceID *string, log logger) {
 
 	switch status {
 	case AdapterOK:
-		// Adapter connected — just a momentary internet blip, not our problem
+		// Adapter connected but no internet — try soft fixes first
+		log.Info(1, "Adapter connected but no internet — waiting 5s then rechecking")
+		time.Sleep(5 * time.Second)
+		if checkInternet() {
+			return // Transient blip
+		}
+		log.Warning(1, "Still no internet with healthy adapter — trying network stack reset")
+		notifyUser("WiFixer", "No internet — resetting network stack...", log)
+		if attemptSoftFix(log) {
+			log.Info(1, "Soft fix succeeded!")
+			notifyUser("WiFixer", "Wi-Fixed! \u2714", log)
+			return
+		}
+		// Soft fix failed — escalate to full adapter cycle
+		log.Warning(1, "Soft fix failed — escalating to adapter disable/enable")
+		notifyUser("WiFixer", "Soft fix failed — cycling WiFi adapter...", log)
+		doFix(instanceID, log)
 		return
 	case AdapterDisconnected:
 		// Adapter present but disconnected — could be transient.
@@ -236,6 +253,40 @@ func doFix(instanceID *string, log logger) {
 			*instanceID = newID
 		}
 	}
+}
+
+// attemptSoftFix tries to restore internet without cycling the adapter hardware.
+// Runs DNS flush, DHCP release/renew in sequence. Checks internet after each step.
+func attemptSoftFix(log logger) bool {
+	steps := []struct {
+		name string
+		cmds [][]string
+	}{
+		{"DNS flush", [][]string{{"ipconfig.exe", "/flushdns"}}},
+		{"DHCP release/renew", [][]string{
+			{"ipconfig.exe", "/release"},
+			{"ipconfig.exe", "/renew"},
+		}},
+		{"Winsock reset", [][]string{{"netsh.exe", "winsock", "reset"}}},
+	}
+
+	for _, step := range steps {
+		log.Info(1, fmt.Sprintf("Soft fix: %s", step.name))
+		for _, args := range step.cmds {
+			cmd := exec.Command(args[0], args[1:]...)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				log.Warning(1, fmt.Sprintf("Soft fix %s failed: %v\nOutput: %s", step.name, err, string(output)))
+			}
+		}
+		// Wait for network to settle after each step
+		time.Sleep(3 * time.Second)
+		if checkInternet() {
+			return true
+		}
+	}
+
+	return false
 }
 
 // eventLogger wraps Windows Event Log.
