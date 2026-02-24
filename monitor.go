@@ -179,7 +179,7 @@ func handleCheck(instanceID *string, log logger) {
 	if findErr != nil {
 		// Adapter completely gone from WMI — definitely broken
 		log.Warning(1, fmt.Sprintf("Adapter vanished from system: %v", findErr))
-		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+		notifyUser("WiFixer", "Interruption detected - fixing WiFi adapter...", log)
 
 		// We still need an instance ID for pnputil. Use the last known one,
 		// or try the hardcoded PNP ID as fallback.
@@ -207,15 +207,15 @@ func handleCheck(instanceID *string, log logger) {
 			return // Transient blip
 		}
 		log.Warning(1, "Still no internet with healthy adapter — trying network stack reset")
-		notifyUser("WiFixer", "No internet — resetting network stack...", log)
+		notifyUser("WiFixer", "No internet - resetting network stack...", log)
 		if attemptSoftFix(log) {
 			log.Info(1, "Soft fix succeeded!")
-			notifyUser("WiFixer", "Wi-Fixed! \u2714", log)
+			notifyUser("WiFixer", "Wi-Fixed!", log)
 			return
 		}
 		// Soft fix failed — escalate to full adapter cycle
 		log.Warning(1, "Soft fix failed — escalating to adapter disable/enable")
-		notifyUser("WiFixer", "Soft fix failed — cycling WiFi adapter...", log)
+		notifyUser("WiFixer", "Soft fix failed - cycling WiFi adapter...", log)
 		doFix(instanceID, log)
 		return
 	case AdapterDisconnected:
@@ -228,11 +228,11 @@ func handleCheck(instanceID *string, log logger) {
 		}
 		// Still no internet after wait — try fixing
 		log.Warning(1, "Still no internet after recheck — attempting fix")
-		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+		notifyUser("WiFixer", "Interruption detected - fixing WiFi adapter...", log)
 		doFix(instanceID, log)
 	case AdapterBroken, AdapterUnknown:
 		log.Warning(1, fmt.Sprintf("Adapter broken (status: %s, raw: %d)", status, raw))
-		notifyUser("WiFixer", "Interruption detected — fixing WiFi adapter...", log)
+		notifyUser("WiFixer", "Interruption detected - fixing WiFi adapter...", log)
 		doFix(instanceID, log)
 	}
 }
@@ -241,7 +241,7 @@ func handleCheck(instanceID *string, log logger) {
 func doFix(instanceID *string, log logger) {
 	if attemptFix(*instanceID, log) {
 		log.Info(1, "Adapter fixed successfully!")
-		notifyUser("WiFixer", "Wi-Fixed! \u2714", log)
+		notifyUser("WiFixer", "Wi-Fixed!", log)
 		if newID, err := findAdapterInstanceID(); err == nil {
 			*instanceID = newID
 		}
